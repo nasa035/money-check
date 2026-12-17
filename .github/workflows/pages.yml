@@ -1,74 +1,47 @@
-name: Build APK
-
+# It publishes the newest money-check-site*.zip and builds users.json from the users/ folder.
+name: Publish check site
 on:
   push:
+    branches: [main]
   workflow_dispatch:
-
 permissions:
-  contents: write
-
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Find the project
+      - name: Build site
         run: |
-          if [ -f MyMoneyTracker.zip ]; then
-            unzip -q -o MyMoneyTracker.zip -d src
-            echo "DIR=src/MyMoneyTracker" >> "$GITHUB_ENV"
-          else
-            echo "DIR=." >> "$GITHUB_ENV"
-          fi
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - uses: gradle/actions/setup-gradle@v4
-
-      - name: Build the APK
-        working-directory: ${{ env.DIR }}
-        env:
-          BUILD_NUMBER: ${{ github.run_number }}
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/My-Money-Tracker.apk"
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: build-${{ github.run_number }}
-          name: My Money Tracker (build ${{ github.run_number }})
-          files: My-Money-Tracker.apk
-
-      # Updates: the same APK goes to a release on the public money-check repository, with version.json.
-      # Needs the repository secret MONEY_CHECK_TOKEN (a GitHub token allowed to write to nasa035/money-check).
-      - name: Prepare the update
-        env:
-          HAS_TOKEN: ${{ secrets.MONEY_CHECK_TOKEN != '' }}
-          NOTES: ${{ github.event.head_commit.message }}
-        run: |
-          echo "HAS_TOKEN=$HAS_TOKEN" >> "$GITHUB_ENV"
-          V=$(cat "$DIR/VERSION" 2>/dev/null | tr -d '[:space:]'); echo "APP_VERSION=${V:-1.$GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          mkdir -p _site
+          zip=$(ls money-check-site*.zip | sort | tail -n 1)
+          unzip -o -j "$zip" -d _site
           node -e '
-            const fs=require("fs"), crypto=require("crypto"), apk=fs.readFileSync("My-Money-Tracker.apk"), n=+process.env.GITHUB_RUN_NUMBER;
-            let v=""; try{ v=fs.readFileSync(process.env.DIR+"/VERSION","utf8").trim(); }catch(e){}
-            fs.writeFileSync("version.json", JSON.stringify({versionCode:n, versionName:v||"1."+n, date:new Date().toISOString().slice(0,10),
-              notes:(process.env.NOTES||"").split("\n")[0].slice(0,200), size:apk.length, sha256:crypto.createHash("sha256").update(apk).digest("hex")}));'
-          cat version.json
-
-      - name: Publish the update
-        if: env.HAS_TOKEN == 'true'
-        uses: softprops/action-gh-release@v2
+            const fs=require("fs"), dir="users", out=[];
+            if (fs.existsSync(dir)) for (const f of fs.readdirSync(dir).sort()) {
+              if (!f.endsWith(".json")) continue;
+              try { const u=JSON.parse(fs.readFileSync(dir+"/"+f,"utf8"));
+                if (u && u.name && /^[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(u.id) && typeof u.key==="string")
+                  out.push({name:u.name, id:u.id, key:u.key, added:u.added||"", file:f});
+              } catch (e) { console.log("skipped " + f); }
+            }
+            fs.writeFileSync("_site/users.json", JSON.stringify(out));
+            console.log(out.length + " approved users");'
+          touch _site/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
         with:
-          repository: nasa035/money-check
-          token: ${{ secrets.MONEY_CHECK_TOKEN }}
-          tag_name: app-${{ github.run_number }}
-          name: My Money Tracker ${{ env.APP_VERSION }}
-          make_latest: true
-          files: |
-            My-Money-Tracker.apk
-            version.json
+          path: _site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
